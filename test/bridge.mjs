@@ -9,7 +9,7 @@ const { sqlite, DB } = database(`
   INSERT INTO bot VALUES(1,100,'oldbot','["42"]');
   INSERT INTO jobs(id,chat_id,message_id,done) VALUES(10,42,5,unixepoch());
 `);
-const env = { DB, ADMIN_PASSWORD: "local", BRIDGE_KEY: "sample", MUSE_KEY: "old",
+const env = { DB, ADMIN_PASSWORD: "local-admin-password-123", BRIDGE_KEY: "local-bridge-key-1234567890abcdef", MUSE_KEY: "old",
   BOT_TOKEN: "100:example", WEBHOOK_SECRET: "test" };
 const pending = [];
 const ctx = { waitUntil: p => pending.push(p) };
@@ -70,7 +70,7 @@ async function request(path, body, headers = {}, expected = 200) {
   return { data, cookie: res.headers.get("Set-Cookie")?.split(";")[0] };
 }
 await request("/api/state", undefined, {}, 401);
-const { cookie } = await request("/api/login", { password: "local" });
+const { cookie } = await request("/api/login", { password: env.ADMIN_PASSWORD });
 const admin = async (name, body) => (await request("/api/" + name, body, { cookie })).data;
 assert.equal((await admin("state")).muses[0].completed, 1);
 const opts = { name: "support", bot_id: 100, enabled: true, priority: 100, dm: "public",
@@ -78,16 +78,15 @@ const opts = { name: "support", bot_id: 100, enabled: true, priority: 100, dm: "
 const service = await admin("save", opts);
 await admin("connect", { token: "200:" + "x".repeat(32) });
 const other = await admin("save", { ...opts, bot_id: 200 });
-const viewKey = async id => (await admin("key", { id })).key;
 await request("/api/key", { id: service.id }, {}, 401);
 await request("/api/key", { id: service.id }, { cookie, origin: "https://untrusted.invalid" }, 403);
+await request("/api/key", { id: service.id }, { cookie }, 404);
 await request("/api/rotate", { id: service.id }, {}, 401);
-assert.equal(await viewKey("main"), env.MUSE_KEY);
-assert.equal(await viewKey(service.id), service.key);
-assert.equal(await viewKey(other.id), other.key);
 assert.doesNotMatch(JSON.stringify(await admin("state")), /key_box|key_hash/);
 assert.ok(!JSON.stringify(await admin("state")).includes(service.key));
-assert.notEqual(sqlite.prepare("SELECT key_box FROM muses WHERE id=?").get(service.id).key_box, service.key);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM pragma_table_info('muses') WHERE name='key_box'").get().n, 0);
+assert.ok(sqlite.prepare("SELECT key_hash FROM muses WHERE id=?").get(service.id).key_hash);
+assert.ok(!JSON.stringify(sqlite.prepare("SELECT * FROM muses WHERE id=?").get(service.id)).includes(service.key));
 const deliver = (id, from, chat, text, entities = [], second = false, reply = undefined) =>
   request(second ? "/telegram/200" : "/telegram", { update_id: id, message: { message_id: id, text, entities,
     chat: { id: chat, type: chat < 0 ? "supergroup" : "private" }, from: { id: from }, reply_to_message: reply } },
@@ -134,13 +133,17 @@ await deliver(11, 42, 42, "private");
 await deliver(11, 42, 42, "private");
 await probe(signal, false);
 await deliver(12, 77, 77, "help");
-const changes = () => sqlite.prepare("SELECT total_changes() n").get().n;
-const changesBeforeProbe = changes();
+const encryptedPayload = sqlite.prepare("SELECT payload FROM jobs WHERE chat_id=77 AND message_id=12").get().payload;
+assert.match(encryptedPayload, /^enc:v1:v2\./);
+assert.ok(!encryptedPayload.includes("help"));
+const queueSnapshot = () => JSON.stringify(sqlite.prepare(
+  "SELECT id,muse_id,done,lease,attempt,seq FROM jobs ORDER BY id").all());
+const queueBeforeProbe = queueSnapshot();
 await probe(signal, true);
 await probe(signal, true);
 await probe(secondSignal, false);
 await request("/v1/check", signal, auth(service.key));
-assert.equal(changes(), changesBeforeProbe);
+assert.equal(queueSnapshot(), queueBeforeProbe);
 assert.equal((await admin("state")).muses.find(m => m.id === service.id).last_poll, null);
 await admin("save", { ...opts, id: service.id, enabled: false });
 await probe(signal, false);
@@ -316,6 +319,9 @@ assert.deepEqual(before.group_context, []);
 await finish(other.key, before, "reply B");
 const doneA = { ...event(a, "public final", 2), tools: ["tool-private"] };
 await request("/v1/event", doneA, auth(service.key));
+const encryptedShared = sqlite.prepare("SELECT shared_reply FROM jobs WHERE id=?").get(a.id).shared_reply;
+assert.match(encryptedShared, /^enc:v1:v2\./);
+assert.ok(!encryptedShared.includes("public final"));
 await request("/v1/event", doneA, auth(service.key));
 await group(22, true, 7, { text: "bot ignored", from: { id: 100, is_bot: true } });
 assert.equal(await poll(other.key), null);
@@ -452,8 +458,6 @@ await group(36, true, 7, { text: "expired" });
 const expired = await poll(other.key);
 assert.deepEqual(expired.group_context, []);
 await worker.scheduled(regular, env);
-assert.ok(sqlite.prepare("SELECT count(*) n FROM jobs WHERE shared_reply IS NOT NULL").get().n > 0);
-await worker.scheduled(daily, env);
 assert.equal(sqlite.prepare("SELECT count(*) n FROM jobs WHERE shared_reply IS NOT NULL").get().n, 0);
 await finish(other.key, expired, "done");
 await admin("scan", { bot_id: 100 });
@@ -505,7 +509,7 @@ assert.equal(await poll(other.key), null);
 await admin("save", { ...opts, id: other.id });
 await group(63, false, 11, { text: "permission changed" });
 await finish(service.key, await poll(service.key), "pending");
-await request("/telegram/200", { my_chat_member: { chat: { id:-99,type:"supergroup",title:"讨论小组" },
+await request("/telegram/200", { update_id: 6300, my_chat_member: { chat: { id:-99,type:"supergroup",title:"讨论小组" },
   new_chat_member: { status:"left" } } }, { "X-Telegram-Bot-Api-Secret-Token": webhook });
 assert.equal(await poll(other.key), null);
 assert.equal((await admin("state")).memberships.find(b => b.chat_id === -99 && b.bot_id === 200).status, "left");
@@ -516,6 +520,11 @@ const ordinary = (id, text, second = false, from = { id:77, first_name:"User" },
   group(id, second, thread, { text, from, reply_to_message:undefined });
 await ordinary(70, "ordinary message");
 await ordinary(70, "ordinary message", true);
+const storedGroup = sqlite.prepare("SELECT name,username,body FROM group_messages WHERE chat_id=-99 AND message_id=70").get();
+assert.equal(storedGroup.name, "");
+assert.equal(storedGroup.username, null);
+assert.match(storedGroup.body, /^enc:v1:v2\./);
+assert.ok(!storedGroup.body.includes("ordinary message"));
 const ordinaryA = await poll(service.key);
 assert.equal(ordinaryA.trigger, "group");
 assert.equal(ordinaryA.can_skip, true);
@@ -621,7 +630,7 @@ assert.equal((await manage(lost)).data.moderation,"unknown");
 await manage(lost);
 failAction=false;
 assert.equal(management.length,4);
-await request("/telegram",{my_chat_member:{chat:{id:-888,type:"group",title:"普通群"},
+await request("/telegram",{update_id:6301,my_chat_member:{chat:{id:-888,type:"group",title:"普通群"},
   new_chat_member:{status:"administrator",can_restrict_members:true}}},{"X-Telegram-Bot-Api-Secret-Token":"test"});
 await admin("save",{...opts,id:service.id,groups:"-99,-888"});
 const basic = {...guard,chat_id:-888,turns:0,participants:[service.id],actions:["mute"]};
@@ -736,30 +745,27 @@ await bindOwner("");
 await direct(939,"/ban");
 assert.equal(management.length,countActions);
 assert.equal((await admin("state")).owner_id,null);
-sqlite.exec("UPDATE moderation_log SET created=unixepoch()-2592001");
+sqlite.exec("UPDATE moderation_log SET created=unixepoch()-604801");
 await worker.scheduled(daily,env);
 assert.equal((await admin("moderation-log",{chat_id:-99})).entries.length,0);
-// Hash-only installations recover the key only after a valid authentication.
-sqlite.prepare("UPDATE muses SET key_box=NULL WHERE id=?").run(service.id);
-assert.equal(await viewKey(service.id), null);
+// Keys are hash-only: authentication never recreates a reversible copy and
+// the removed reveal endpoint stays unavailable after create/rotate.
 await request("/v1/check", {}, auth("wrong"), 401);
-assert.equal(await viewKey(service.id), null);
 const activeSignal = await toggle(service, true);
 await request("/v1/check", activeSignal, auth(service.key));
-assert.equal(await viewKey(service.id), service.key);
+await request("/api/key", { id: service.id }, { cookie }, 404);
 for (const key of ["", "short", "contains spaces and more", other.key]) {
   await request("/api/rotate", { id: service.id, key }, { cookie }, 400);
 }
-assert.equal(await viewKey(service.id), service.key);
 const customKey = "sample-custom-key-for-test";
-await admin("rotate", { id: service.id, key: customKey });
-assert.equal(await viewKey(service.id), customKey);
+assert.equal((await admin("rotate", { id: service.id, key: customKey })).key, customKey);
+await request("/api/key", { id: service.id }, { cookie }, 404);
 await request("/v1/check", activeSignal, auth(customKey));
 await request("/v1/poll", {}, auth(service.key), 401);
 const rotated = await admin("rotate", { id: service.id });
-assert.equal(await viewKey(service.id), rotated.key);
+assert.ok(rotated.key && rotated.key !== customKey);
+await request("/api/key", { id: service.id }, { cookie }, 404);
 await request("/v1/check", activeSignal, auth(customKey), 401);
 await request("/v1/check", activeSignal, auth(rotated.key));
-assert.equal(await viewKey(other.id), other.key);
 assert.equal(await poll("old"), null);
 console.log("OK: migrations, routing, private history, isolation, attachments, discovery, permissions, full chat, skip, discussion, group prompts, moderation, global owner commands, revocation and cleanup");

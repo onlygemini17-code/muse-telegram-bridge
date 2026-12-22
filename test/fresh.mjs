@@ -39,7 +39,9 @@ const muse = await api("save", {
 });
 const state = await api("state");
 assert.equal(state.muses[0].id, muse.id);
-assert.equal((await api("key", { id: muse.id })).key, muse.key);
+assert.ok(muse.key);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM pragma_table_info('muses') WHERE name='key_box'").get().n, 0);
+assert.ok(!JSON.stringify(sqlite.prepare("SELECT * FROM muses WHERE id=?").get(muse.id)).includes(muse.key));
 assert.ok(!JSON.stringify(state).includes(muse.key));
 await worker.scheduled({ scheduledTime: Date.UTC(2026, 0, 1, 2, 17) }, env);
 console.log("Fresh install passed: empty database, login, mock webhook, first Muse and cleanup.");
