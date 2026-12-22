@@ -101,9 +101,9 @@
             <small>仅统计仍保留的任务。最近轮询记录带凭据的领取请求，约每分钟更新。空闲时的无密钥检测不计入。</small>
           </section>
           <section id="keys" data-page="tools" hidden>
-            <h2>接入密钥</h2><p>修改或重置后，旧密钥立即失效。请同步更新对应 Muse 的连接器。</p>
+            <h2>接入密钥</h2><p>服务器只保存密钥摘要，无法再次查看原密钥。修改或重置后，旧密钥立即失效；新密钥只显示一次，请同步更新对应 Muse 的连接器。</p>
             <div class="actions">
-              <button type="button" id="manageKey">查看、复制或修改</button>
+              <button type="button" id="manageKey">设置或重置密钥</button>
               <button type="button" id="rotate">随机重置</button>
             </div>
           </section>
@@ -215,7 +215,7 @@
     </form>
   </div>
   <div id="guide" hidden>
-    <button id="showKey" class="wide">查看接入密钥</button>
+    <button id="showKey" class="wide">设置或重置密钥</button>
     <div id="secretArea" hidden>
       <p id="keyNote"></p>
       <div class="copy" id="keyRow"><input readonly id="key" aria-label="接入密钥" autocomplete="off"><button id="copyKey">复制密钥</button></div>

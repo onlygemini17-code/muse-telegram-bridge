@@ -230,15 +230,15 @@ action("ownerForm", async () => {
 }, "submit");
 
 function displayKey(key) {
-  $("showKey").hidden = key !== undefined;
-  $("secretArea").hidden = key === undefined;
+  $("showKey").hidden = true;
+  $("secretArea").hidden = false;
   $("keyRow").hidden = !key;
   $("key").value = key || "";
   $("newKey").value = "";
   $("keyForm").hidden = true;
   $("editKey").hidden = false;
-  text("keyNote", key ? "仅供当前 Muse 的安全凭据管理使用。复制接入说明不会包含密钥。" :
-    "尚无可显示的密钥。旧版只存摘要，原密钥下次通过鉴权后即可查看。若已遗失，请设置新密钥。");
+  text("keyNote", key ? "新密钥只显示这一次，请立即保存到当前 Muse 的安全凭据管理。复制接入说明不会包含密钥。" :
+    "服务器只保存密钥摘要，无法再次查看原密钥。若已遗失，请设置新密钥或随机重置。");
 }
 
 function guide(key) {
@@ -283,26 +283,21 @@ async function copy(id, button) {
 action("copyGuide", event => copy("instructions", event.currentTarget));
 action("copyKey", event => copy("key", event.currentTarget));
 action("help", () => guide());
-async function showKey() {
-  const id = current.id;
-  const { key } = await api("key", { id });
-  if (current?.id === id && $("dialog").open && !$("guide").hidden) displayKey(key);
-}
-action("manageKey", () => { guide(); return showKey(); });
-action("showKey", showKey);
+action("manageKey", () => guide());
+action("showKey", () => displayKey());
 action("editKey", () => {
   $("editKey").hidden = true;
   $("keyForm").hidden = false;
   $("newKey").focus();
 });
-action("cancelKey", () => displayKey($("key").value));
+action("cancelKey", () => displayKey($("key").value || undefined));
 action("keyForm", async () => {
   const id = current.id;
   if (!confirm("保存后原密钥会立即失效，请同时更新该 Muse 的连接器。确定修改吗？")) return;
   const { key } = await api("rotate", { id, key: $("newKey").value.trim() });
   if (current?.id === id && $("dialog").open && !$("guide").hidden) {
     displayKey(key);
-    text("keyNote", "新密钥已生效，请复制到对应 Muse 的安全凭据管理。");
+    text("keyNote", "新密钥已生效且只显示这一次，请立即复制到对应 Muse 的安全凭据管理。");
   }
 }, "submit");
 action("toggleSignal", async () => {
