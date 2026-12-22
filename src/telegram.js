@@ -1,3 +1,6 @@
+import { groupMessageId, jobPayloadId, sealJson } from "./security.js";
+import { QUEUE_LIMITS, rateLimit } from "./limits.js";
+
 export class BridgeError extends Error {
   constructor(status, message, retryAfter) {
     super(message);
@@ -43,16 +46,27 @@ export async function download(env, attachment) {
   if (attachment.too_large) throw new BridgeError(413, "file_too_large");
   const file = await telegram(env, "getFile", { file_id: attachment.file_id });
   if (file.file_size > DOWNLOAD_LIMIT) throw new BridgeError(413, "file_too_large");
-  if (!file.file_path) throw new BridgeError(502, "file_unavailable");
+  if (!file.file_path || !/^[A-Za-z0-9._~+\/-]+$/.test(file.file_path) ||
+      file.file_path.split("/").includes("..")) {
+    throw new BridgeError(502, "file_unavailable");
+  }
   const response = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${file.file_path}`, {
     redirect: "manual", signal: AbortSignal.timeout(30000),
   });
-  if (!response.ok) throw new BridgeError(502, "file_unavailable");
+  if (!response.ok || !response.body) throw new BridgeError(502, "file_unavailable");
   if (Number(response.headers.get("Content-Length")) > DOWNLOAD_LIMIT) {
     await response.body.cancel();
     throw new BridgeError(413, "file_too_large");
   }
-  return new Response(response.body, { headers: {
+  let downloaded = 0;
+  const capped = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      downloaded += chunk.byteLength;
+      if (downloaded > DOWNLOAD_LIMIT) throw new BridgeError(413, "file_too_large");
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(capped, { headers: {
     "Content-Type": "application/octet-stream", "Content-Disposition": "attachment",
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   } });
@@ -106,17 +120,21 @@ export function selectMuse(m, rules) {
   return best;
 }
 
-async function recordGroupInput(db, m, thread, attachment) {
+async function recordGroupInput(env, m, thread, attachment) {
   const raw = m.text ?? m.caption ?? "";
   const text = [...raw].slice(0, 1500).join("");
-  const body = JSON.stringify({ text, truncated: text !== raw, file_kind: attachment?.kind ?? null });
-  await db.prepare(`INSERT INTO group_messages(chat_id,message_id,thread_id,from_id,is_bot,name,username,body)
+  const body = await sealJson(env, groupMessageId(m.chat.id, m.message_id), {
+    text, truncated: text !== raw, file_kind: attachment?.kind ?? null,
+    name: [m.from.first_name, m.from.last_name].filter(Boolean).join(" "),
+    username: m.from.username ?? null,
+  });
+  await env.DB.prepare(`INSERT INTO group_messages(chat_id,message_id,thread_id,from_id,is_bot,name,username,body)
     SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM chat_groups WHERE chat_id=? AND full_chat=1)
       AND NOT EXISTS(SELECT 1 FROM moderation_log WHERE chat_id=? AND message_id=? AND outcome='success' AND action!='mute')
+      AND (SELECT count(*) FROM group_messages WHERE chat_id=?) < 1000
     ON CONFLICT(chat_id,message_id) DO NOTHING`)
     .bind(m.chat.id, m.message_id, thread, m.from.id, Number(Boolean(m.from.is_bot)),
-      [m.from.first_name, m.from.last_name].filter(Boolean).join(" "), m.from.username ?? null, body,
-      m.chat.id, m.chat.id, m.message_id).run();
+      "", null, body, m.chat.id, m.chat.id, m.message_id, m.chat.id).run();
 }
 
 export async function receive(update, env, ctx, bot, ownerRevision) {
@@ -147,7 +165,7 @@ export async function receive(update, env, ctx, bot, ownerRevision) {
     const { results: bots } = await db.prepare("SELECT id,username FROM channels").all();
     // Native bot updates include progress edits and duplicate the bridge's own final replies.
     if (bots.some(b => b.id === m.from.id)) return;
-    await recordGroupInput(db, m, thread, attachment);
+    await recordGroupInput(env, m, thread, attachment);
     if (payload.trigger === "group") {
       const raw = m.text ?? m.caption ?? "";
       const addressed = (m.entities ?? m.caption_entities ?? []).some(e => bots.some(b =>
@@ -172,9 +190,30 @@ export async function receive(update, env, ctx, bot, ownerRevision) {
   if (muse.attachments && attachment) payload.attachment = attachment;
   if (!payload.text && !payload.attachment) return;
   const revision = muse.participant && (ambient || muse.turns || muse.id === muse.moderator_id) ? muse.revision : null;
+  try {
+    await rateLimit(db, `job:chat:${m.chat.id}:user:${m.from.id}`, ambient ? 60 : 120);
+    await rateLimit(db, `job:chat:${m.chat.id}`, 300);
+    await rateLimit(db, `job:muse:${muse.id}`, 300);
+  } catch (error) {
+    // Telegram has already authenticated the webhook. Acknowledge excess work
+    // instead of asking Telegram to retry it into the same queue.
+    if (error instanceof BridgeError && error.status === 429) return;
+    throw error;
+  }
+  const identity = {
+    muse_id: muse.id, source_bot: bot.id, chat_id: m.chat.id,
+    message_id: m.message_id, thread_id: thread,
+  };
+  const encryptedPayload = await sealJson(env, jobPayloadId(identity), payload);
   const result = await db.prepare(`INSERT INTO jobs(muse_id,source_bot,update_id,chat_id,message_id,thread_id,payload,discussion_rev,ambient)
-    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-    .bind(muse.id, bot.id, update.update_id, m.chat.id, m.message_id, thread, JSON.stringify(payload), revision, Number(ambient)).run();
+    SELECT ?,?,?,?,?,?,?,?,?
+    WHERE (SELECT count(*) FROM jobs WHERE muse_id=? AND done IS NULL) < ?
+      AND (SELECT count(*) FROM jobs WHERE chat_id=? AND done IS NULL) < ?
+      AND (SELECT count(*) FROM jobs WHERE done IS NULL) < ?
+    ON CONFLICT DO NOTHING`)
+    .bind(muse.id, bot.id, update.update_id, m.chat.id, m.message_id, thread, encryptedPayload,
+      revision, Number(ambient), muse.id, QUEUE_LIMITS.perMuse,
+      m.chat.id, QUEUE_LIMITS.perChat, QUEUE_LIMITS.global).run();
   if (result.meta.changes && !ambient) ctx.waitUntil(typing(env, { chat_id: m.chat.id, thread_id: thread }));
 }
 

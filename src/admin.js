@@ -1,5 +1,5 @@
 import { BridgeError, telegram } from "./telegram.js";
-import { digest, hookSecret, newKey, seal, unseal, botEnv } from "./security.js";
+import { digest, hookSecret, newKey, seal, botEnv } from "./security.js";
 import { directory, prepareScan, probe, saveGroup } from "./groups.js";
 
 const invalid = msg => { throw new BridgeError(400, msg); };
@@ -115,9 +115,9 @@ export async function admin(env, path, data, origin) {
     const key = newKey();
     const id = crypto.randomUUID();
     const added = await db.prepare(`INSERT INTO muses
-      (name,enabled,dm,groups_mode,users,groups,priority,prompt,shared_groups,attachments,id,key_hash,key_box,signal_id,bot_id)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,id FROM channels WHERE id=? AND connected=1 RETURNING id`)
-      .bind(...values, id, await digest(key), await seal(env, "muse:" + id, key), crypto.randomUUID(), data.bot_id ?? null).first();
+      (name,enabled,dm,groups_mode,users,groups,priority,prompt,shared_groups,attachments,id,key_hash,signal_id,bot_id)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,id FROM channels WHERE id=? AND connected=1 RETURNING id`)
+      .bind(...values, id, await digest(key), crypto.randomUUID(), data.bot_id ?? null).first();
     if (!added) invalid("请先连接 Telegram 机器人");
     return { id, key };
   }
@@ -129,13 +129,6 @@ export async function admin(env, path, data, origin) {
     if (!updated) invalid("找不到 Muse");
     return updated;
   }
-  if (path === "/api/key") {
-    const row = await db.prepare("SELECT id,key_box,key_hash IS NULL AS original FROM muses WHERE id=?")
-      .bind(data.id).first();
-    if (!row) invalid("找不到 Muse");
-    if (row.original && row.id === "main") return { key: env.MUSE_KEY ?? null };
-    return { key: row.key_box ? await unseal(env, "muse:" + row.id, row.key_box) : null };
-  }
   if (path === "/api/rotate") {
     const key = data.key === undefined ? newKey() : data.key;
     if (typeof key !== "string" || !/^[A-Za-z0-9._~+\/-]{16,128}$/.test(key)) {
@@ -145,8 +138,8 @@ export async function admin(env, path, data, origin) {
     if (key === env.MUSE_KEY || await db.prepare("SELECT 1 FROM muses WHERE key_hash=?").bind(hash).first()) {
       invalid("该密钥已在使用，请换一个");
     }
-    const updated = await db.prepare("UPDATE muses SET key_hash=?,key_box=?,last_poll=NULL WHERE id=? RETURNING id")
-      .bind(hash, await seal(env, "muse:" + data.id, key), data.id).first();
+    const updated = await db.prepare("UPDATE muses SET key_hash=?,last_poll=NULL WHERE id=? RETURNING id")
+      .bind(hash, data.id).first();
     if (!updated) invalid("找不到 Muse");
     return { id: data.id, key };
   }
