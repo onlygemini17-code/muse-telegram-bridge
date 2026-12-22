@@ -14,8 +14,8 @@
 
 | Secret | 设置方式 | 注意事项 |
 | --- | --- | --- |
-| `ADMIN_PASSWORD` | 密码管理器生成的高强度随机密码 | 面板登录使用。更换后已有会话失效 |
-| `BRIDGE_KEY` | 单独运行 `openssl rand -hex 32`，或使用密码管理器生成 64 位随机字符串 | 保护 Bot Token、Muse 密钥副本、Webhook 和私聊历史。与数据库分开备份，升级时保持不变 |
+| `ADMIN_PASSWORD` | 密码管理器生成的至少 16 个字符高强度随机密码 | 面板登录使用。更换后已有会话失效 |
+| `BRIDGE_KEY` | 单独运行 `openssl rand -hex 32`，或使用密码管理器生成 64 位随机字符串 | 保护 Bot Token、Webhook、任务载荷、群聊上下文和私聊历史；Muse 密钥只保存摘要。与数据库分开备份，升级时保持不变 |
 
 首次使用不需要设置 `BOT_TOKEN`、`WEBHOOK_SECRET` 或 `MUSE_KEY`。这三个环境变量仅供早期单机器人实例兼容使用。新机器人和助手均通过面板配置。
 
@@ -52,7 +52,7 @@ npx wrangler deploy --keep-vars --config wrangler.local.jsonc
 
 保留自己的 Worker 名称、数据库绑定和 Secret。通过上述更新流程依次应用 `0007_owner.sql` 和 `0008_private_context.sql`，再发布新版 Worker。全局账号初始未绑定，已清空的旧消息不会回填。升级后新完成的私聊将按 [私聊上下文](guide.md#私聊上下文) 的规则加密保留，请提前告知用户。
 
-如果使用独立配置文件，同步新版 [wrangler.jsonc](../wrangler.jsonc) 的 `triggers`。该定时器每 5 分钟清理过期私聊密文，并在每天 02:17 UTC 清理其他过期记录。Telegram 后台补查由 Muse 调度，需要重新复制面板接入说明给各 Muse 才能配置，更新 Worker 不会修改已有钩子。
+如果使用独立配置文件，同步新版 [wrangler.jsonc](../wrangler.jsonc) 的 `triggers`。该定时器每 5 分钟清理过期私聊密文、群聊上下文、限流记录和其他过期记录。Telegram 后台补查由 Muse 调度，需要重新复制面板接入说明给各 Muse 才能配置，更新 Worker 不会修改已有钩子。
 
 ## 常见问题
 
